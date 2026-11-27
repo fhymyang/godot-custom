@@ -1,8 +1,12 @@
 #[compute]
 
-#version 450
+#version 460
 
 #VERSION_DEFINES
+
+#ifdef RAY_QUERY_SHADOW
+#extension GL_EXT_ray_query : require
+#endif
 
 #include "../light_data_inc.glsl"
 #include "../scene_data_inc.glsl"
@@ -26,6 +30,9 @@ layout(set = 0, binding = 4) uniform sampler2DShadow shadow_atlas;
 layout(set = 0, binding = 5) uniform sampler2D shadow_depth_atlas;
 layout(set = 0, binding = 6) uniform sampler2D history;
 layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D output_buffer;
+#ifdef RAY_QUERY_SHADOW
+layout(set = 0, binding = 8) uniform accelerationStructureEXT shadow_scene;
+#endif
 
 layout(push_constant, std430) uniform Params {
 	vec4 atlas_rects[4];
@@ -33,6 +40,8 @@ layout(push_constant, std430) uniform Params {
 	uint filter_samples;
 	uint blocker_samples;
 	float history_weight;
+	uint use_shadow_map;
+	uint use_taa;
 }
 params;
 
@@ -101,11 +110,124 @@ vec3 shadow_moments(DirectionalLightData light, mat4 shadow_matrix, int split, v
 	return vec3(moments / float(samples), softness);
 }
 
+vec3 shadow_map_moments(DirectionalLightData light, int split, vec3 receiver, vec3 normal, mat2 rotation) {
+	mat4 matrices[4] = mat4[4](light.shadow_matrix1, light.shadow_matrix2, light.shadow_matrix3, light.shadow_matrix4);
+	vec3 moments = shadow_moments(light, matrices[split], split, receiver, normal, rotation);
+	if (light.blend_splits && split < 3 && light.shadow_split_offsets[split + 1] > light.shadow_split_offsets[split]) {
+		float split_depth = light.shadow_split_offsets[split];
+		float blend = smoothstep(split_depth * 0.9, split_depth, -receiver.z);
+		if (blend > 0.0) {
+			moments = mix(moments, shadow_moments(light, matrices[split + 1], split + 1, receiver, normal, rotation), blend);
+		}
+	}
+	return moments;
+}
+
+#ifdef RAY_QUERY_SHADOW
+vec3 ray_query_moments(DirectionalLightData light, int split, vec3 receiver, vec3 normal, mat2 rotation) {
+	vec3 direction = light.direction;
+	float bias = max(0.003, abs(receiver.z) * 0.00002);
+	vec3 origin = receiver + bias * (dot(normal, direction) >= 0.0 ? normal : -normal);
+	float ray_length = max(light.shadow_z_range[split], light.shadow_split_offsets.w);
+	float radius = light.softshadow_angle * light.soft_shadow_scale;
+	// Accumulate different disk samples across frames when temporal history is available.
+	int sample_count = radius > 0.0 && params.use_taa == 0u ? 2 : 1;
+	int first_sample = int(scene.current.taa_frame_count) & 3;
+	vec3 axis = abs(direction.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+	vec3 tangent = normalize(cross(axis, direction));
+	vec3 bitangent = cross(direction, tangent);
+	float visible = 0.0;
+	const vec2 disk[4] = vec2[4](vec2(0.354, 0.0), vec2(-0.452, 0.414), vec2(0.069, -0.788), vec2(0.569, 0.742));
+	for (int i = 0; i < sample_count; i++) {
+		vec2 offset = radius * (rotation * disk[(first_sample + i * 2) & 3]);
+		vec3 ray_direction = normalize(direction + tangent * offset.x + bitangent * offset.y);
+		rayQueryEXT query;
+		rayQueryInitializeEXT(query, shadow_scene,
+				gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullBackFacingTrianglesEXT,
+				0xff, origin, bias, ray_direction, ray_length);
+		while (rayQueryProceedEXT(query)) {
+		}
+		visible += float(rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionNoneEXT);
+	}
+	// Each visibility sample is binary, so its first and second moments match.
+	visible /= float(sample_count);
+	return vec3(visible, visible, float(radius > 0.0));
+}
+#endif
+
 vec3 view_position(vec2 uv, float depth) {
 	vec4 position = scene.current.inv_projection_matrix * vec4(uv * 2.0 - 1.0, depth, 1.0);
 	return position.xyz / position.w;
 }
 
+#ifdef SCREEN_SPACE_SHADOW
+float screen_space_visibility(vec3 receiver, vec3 normal, vec3 direction, ivec2 size) {
+	float facing = smoothstep(0.02, 0.22, dot(normal, direction));
+	if (facing <= 0.0) {
+		return 1.0;
+	}
+
+	const float max_distance = 1.25;
+	float bias = max(0.006, -receiver.z * 0.0002);
+	vec3 origin = receiver + bias * (normal + direction);
+	float ray_length = direction.z > 0.0 ? min(max_distance, (-scene.current.z_near - origin.z) / direction.z) : max_distance;
+	if (ray_length <= bias) {
+		return 1.0;
+	}
+	vec4 start_clip = scene.current.projection_matrix * vec4(origin, 1.0);
+	vec4 end_clip = scene.current.projection_matrix * vec4(origin + direction * ray_length, 1.0);
+	if (min(start_clip.w, end_clip.w) <= 0.0) {
+		return 1.0;
+	}
+	vec3 start = start_clip.xyz / start_clip.w;
+	vec3 end = end_clip.xyz / end_clip.w;
+	vec2 span = abs(end.xy - start.xy) * vec2(size) * 0.5;
+	float pixels = max(span.x, span.y);
+	if (pixels < 1.0) {
+		return 1.0;
+	}
+
+	// Sample more densely near the receiver, where thin roof tiles can otherwise fall between steps.
+	int steps = int(clamp(ceil(pixels), 2.0, 10.0));
+	ivec2 last_pixel = ivec2((start.xy * 0.5 + 0.5) * vec2(size));
+	float occlusion = 0.0;
+	for (int i = 0; i < steps; i++) {
+		float step_fraction = float(i) / float(steps - 1);
+		float fraction = mix(1.0 / pixels, 1.0, step_fraction * step_fraction);
+		vec3 projected = mix(start, end, fraction);
+		vec2 uv = projected.xy * 0.5 + 0.5;
+		if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))) || projected.z < 0.0 || projected.z > 1.0) {
+			break;
+		}
+		ivec2 tap = ivec2(uv * vec2(size));
+		if (tap == last_pixel) {
+			continue;
+		}
+		last_pixel = tap;
+		float depth = texelFetch(depth_buffer, tap, 0).r;
+		// Reverse Z: only a surface closer to the camera than the ray can occlude it.
+		if (depth <= projected.z) {
+			continue;
+		}
+		// Perspective-correct distance along the ray for this projected sample.
+		float travel = ray_length * fraction * start_clip.w / mix(end_clip.w, start_clip.w, fraction);
+		float ray_z = origin.z + direction.z * travel;
+		float gap = view_position(uv, depth).z - ray_z;
+		float thickness = 0.055 + 0.09 * travel;
+		// Reject depth discontinuities where the visible surface may be far in front of the ray.
+		float hit = smoothstep(0.003, 0.016, gap) * (1.0 - smoothstep(thickness * 0.5, thickness, gap));
+		float distance_fade = 1.0 - smoothstep(0.20, max_distance, travel);
+		vec2 edge = min(uv, 1.0 - uv) * vec2(size);
+		occlusion = max(occlusion, hit * distance_fade * smoothstep(0.0, 12.0, min(edge.x, edge.y)));
+		if (occlusion >= 0.98) {
+			break;
+		}
+	}
+	return 1.0 - 0.86 * facing * occlusion;
+}
+#endif
+
+#if !defined(SCREEN_SPACE_SHADOW) && !defined(RAY_QUERY_SHADOW)
 float contact_visibility(vec3 receiver, vec3 normal, vec3 light_direction, ivec2 size) {
 	float facing = smoothstep(0.05, 0.30, dot(normal, light_direction));
 	if (facing <= 0.0) {
@@ -142,6 +264,7 @@ float contact_visibility(vec3 receiver, vec3 normal, vec3 light_direction, ivec2
 	}
 	return visibility;
 }
+#endif
 
 float reproject_history(vec3 receiver, vec3 moments, ivec2 size) {
 	if (params.history_weight <= 0.0) {
@@ -179,6 +302,10 @@ float reproject_history(vec3 receiver, vec3 moments, ivec2 size) {
 	}
 	float sigma = sqrt(max(0.0, moments.y - moments.x * moments.x));
 	float extent = sigma * mix(1.65, 0.70, moments.z) + 0.04;
+#ifdef RAY_QUERY_SHADOW
+	// A single disk sample in a penumbra cannot estimate temporal variance.
+	extent = max(extent, moments.z * 0.9);
+#endif
 	float clipped = clamp(history_sum / weight_sum, moments.x - extent, moments.x + extent);
 	return clamp(mix(moments.x, clipped, params.history_weight * weight_sum), 0.0, 1.0);
 }
@@ -204,19 +331,20 @@ void main() {
 		return;
 	}
 	int split = receiver_depth < light.shadow_split_offsets.x ? 0 : (receiver_depth < light.shadow_split_offsets.y ? 1 : (receiver_depth < light.shadow_split_offsets.z ? 2 : 3));
-	mat4 matrices[4] = mat4[4](light.shadow_matrix1, light.shadow_matrix2, light.shadow_matrix3, light.shadow_matrix4);
 	mat2 rotation = sample_rotation(pixel);
-	vec3 moments = shadow_moments(light, matrices[split], split, receiver, normal, rotation);
-	if (light.blend_splits && split < 3 && light.shadow_split_offsets[split + 1] > light.shadow_split_offsets[split]) {
-		float split_depth = light.shadow_split_offsets[split];
-		float blend = smoothstep(split_depth * 0.9, split_depth, receiver_depth);
-		if (blend > 0.0) {
-			moments = mix(moments, shadow_moments(light, matrices[split + 1], split + 1, receiver, normal, rotation), blend);
-		}
-	}
 
+#ifdef RAY_QUERY_SHADOW
+	vec3 moments = ray_query_moments(light, split, receiver, normal, rotation);
+	float fallback_visibility = params.use_shadow_map != 0u ? shadow_map_moments(light, split, receiver, normal, rotation).x : 1.0;
+#else
+	vec3 moments = shadow_map_moments(light, split, receiver, normal, rotation);
+#endif
 	float visibility = reproject_history(receiver, moments, size);
 	// Keep screen-space contacts out of history so transient occluders do not leave trails.
-	float contact = visibility > 0.01 ? contact_visibility(receiver, normal, light.direction, size) : 1.0;
-	imageStore(output_buffer, pixel, vec4(visibility, receiver_depth, float(params.light_index + 1u), contact));
+#ifdef SCREEN_SPACE_SHADOW
+	float fallback_visibility = visibility > 0.01 ? screen_space_visibility(receiver, normal, light.direction, size) : 1.0;
+#elif !defined(RAY_QUERY_SHADOW)
+	float fallback_visibility = visibility > 0.01 ? contact_visibility(receiver, normal, light.direction, size) : 1.0;
+#endif
+	imageStore(output_buffer, pixel, vec4(visibility, receiver_depth, float(params.light_index + 1u), fallback_visibility));
 }

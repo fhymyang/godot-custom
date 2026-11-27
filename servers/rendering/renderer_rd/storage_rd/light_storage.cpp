@@ -407,6 +407,30 @@ bool LightStorage::light_directional_get_blend_splits(RID p_light) const {
 	return light->directional_blend_splits;
 }
 
+void LightStorage::light_directional_set_shadow_ray_query(RID p_light, bool p_enable) {
+	Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL(light);
+	ERR_FAIL_COND(light->type != RSE::LIGHT_DIRECTIONAL);
+	light->directional_shadow_ray_query = p_enable;
+}
+
+bool LightStorage::light_directional_get_shadow_ray_query(RID p_light) const {
+	const Light *light = light_owner.get_or_null(p_light);
+	return light && light->directional_shadow_ray_query;
+}
+
+void LightStorage::light_directional_set_shadow_screen_space(RID p_light, bool p_enable) {
+	Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL(light);
+	ERR_FAIL_COND(light->type != RSE::LIGHT_DIRECTIONAL);
+	light->directional_shadow_screen_space = p_enable;
+}
+
+bool LightStorage::light_directional_get_shadow_screen_space(RID p_light) const {
+	const Light *light = light_owner.get_or_null(p_light);
+	return light && light->directional_shadow_screen_space;
+}
+
 void LightStorage::light_directional_set_sky_mode(RID p_light, RSE::LightDirectionalSkyMode p_mode) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
@@ -719,6 +743,8 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 	r_directional_light_count = 0;
 	temporal_directional_light = TemporalDirectionalLight();
+	ray_query_directional_light = TemporalDirectionalLight();
+	screen_space_directional_light = TemporalDirectionalLight();
 	r_positional_light_count = 0;
 
 	omni_light_count = 0;
@@ -858,13 +884,27 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 						}
 					}
 
-					if (light_data.energy > temporal_directional_light.energy && light->bake_mode != RSE::LIGHT_BAKE_STATIC) {
-						temporal_directional_light.instance = p_lights[i];
-						temporal_directional_light.direction = light_transform.basis.xform(Vector3(0, 0, 1)).normalized();
-						temporal_directional_light.energy = light_data.energy;
-						temporal_directional_light.index = r_directional_light_count;
+					const bool dynamic_shadow = light->bake_mode != RSE::LIGHT_BAKE_STATIC;
+					const bool temporal_candidate = dynamic_shadow && light_data.energy > temporal_directional_light.energy;
+					const bool ray_query_candidate = dynamic_shadow && light->directional_shadow_ray_query && light_data.energy > ray_query_directional_light.energy;
+					const bool screen_space_candidate = dynamic_shadow && light->directional_shadow_screen_space && light_data.energy > screen_space_directional_light.energy;
+					if (temporal_candidate || ray_query_candidate || screen_space_candidate) {
+						TemporalDirectionalLight candidate;
+						candidate.instance = p_lights[i];
+						candidate.direction = light_transform.basis.xform(Vector3(0, 0, 1)).normalized();
+						candidate.energy = light_data.energy;
+						candidate.index = r_directional_light_count;
 						for (int split = 0; split < 4; split++) {
-							temporal_directional_light.atlas_rects[split] = light_instance->shadow_transform[MIN(limit, split)].atlas_rect;
+							candidate.atlas_rects[split] = light_instance->shadow_transform[MIN(limit, split)].atlas_rect;
+						}
+						if (temporal_candidate) {
+							temporal_directional_light = candidate;
+						}
+						if (ray_query_candidate) {
+							ray_query_directional_light = candidate;
+						}
+						if (screen_space_candidate) {
+							screen_space_directional_light = candidate;
 						}
 					}
 

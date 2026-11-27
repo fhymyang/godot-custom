@@ -27,6 +27,12 @@
 		<member name="directional_shadow_pancake_size" type="float" setter="set_param" getter="get_param" default="20.0">
 			Sets the size of the directional shadow pancake. The pancake offsets the start of the shadow's camera frustum to provide a higher effective depth resolution for the shadow. However, a high pancake size can cause artifacts in the shadows of large objects that are close to the edge of the frustum. Reducing the pancake size can help. Setting the size to [code]0[/code] turns off the pancaking effect.
 		</member>
+		<member name="directional_shadow_ray_query" type="bool" setter="set_shadow_ray_query_enabled" getter="is_shadow_ray_query_enabled" default="false">
+			Enables hardware ray queries for direct shadows cast by opaque triangle meshes. Requires a ray-query-capable RenderingDevice and a single-view Forward+ viewport with a depth prepass. If several directional lights request ray queries, the brightest eligible light is selected. The renderer uses shadow maps for incompatible casters and views.
+		</member>
+		<member name="directional_shadow_screen_space" type="bool" setter="set_shadow_screen_space_enabled" getter="is_shadow_screen_space_enabled" default="false">
+			Supplements the shadow map with short-range contact shadows traced through the visible depth buffer. Requires a single-view Forward+ viewport with a depth prepass. The brightest eligible light is selected when several lights request this effect.
+		</member>
 		<member name="directional_shadow_split_1" type="float" setter="set_param" getter="get_param" default="0.1">
 			The distance from camera to shadow split 1. Relative to [member directional_shadow_max_distance]. Only used when [member directional_shadow_mode] is [constant SHADOW_PARALLEL_2_SPLITS] or [constant SHADOW_PARALLEL_4_SPLITS].
 		</member>

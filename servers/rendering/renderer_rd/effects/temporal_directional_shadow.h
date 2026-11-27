@@ -38,9 +38,18 @@ class RenderSceneBuffersRD;
 namespace RendererRD {
 
 class TemporalDirectionalShadow {
+public:
+	enum Mode {
+		MODE_TEMPORAL,
+		MODE_SCREEN_SPACE,
+		MODE_RAY_QUERY,
+		MODE_MAX,
+	};
+
+private:
 	TemporalDirectionalShadowShaderRD shader;
 	RID version;
-	RID pipeline;
+	RID pipelines[MODE_MAX];
 
 public:
 	struct History {
@@ -48,12 +57,14 @@ public:
 		RID light;
 		Vector3 direction;
 		uint64_t frame = 0;
+		Mode mode = MODE_TEMPORAL;
 	};
 
 	TemporalDirectionalShadow();
 	~TemporalDirectionalShadow();
 
-	void render(RenderSceneBuffersRD &p_buffers, RID p_scene_uniforms, RID p_normals, RID p_shadow_sampler, History &r_history);
+	bool supports_mode(Mode p_mode) const { return pipelines[p_mode].is_valid(); }
+	bool render(Mode p_mode, RenderSceneBuffersRD &p_buffers, RID p_scene_uniforms, RID p_normals, RID p_shadow_sampler, RID p_tlas, bool p_use_shadow_map, History &r_history);
 };
 
 } // namespace RendererRD

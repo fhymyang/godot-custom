@@ -2153,6 +2153,22 @@
 				Sets the shadow mode for this directional light. Equivalent to [member DirectionalLight3D.directional_shadow_mode].
 			</description>
 		</method>
+		<method name="light_directional_set_shadow_ray_query">
+			<return type="void" />
+			<param index="0" name="light" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				Enables hardware ray queries for this directional light's shadows when supported. Equivalent to [member DirectionalLight3D.directional_shadow_ray_query].
+			</description>
+		</method>
+		<method name="light_directional_set_shadow_screen_space">
+			<return type="void" />
+			<param index="0" name="light" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				Enables screen-space contact shadows for this directional light when supported. Equivalent to [member DirectionalLight3D.directional_shadow_screen_space].
+			</description>
+		</method>
 		<method name="light_directional_set_sky_mode">
 			<return type="void" />
 			<param index="0" name="light" type="RID" />

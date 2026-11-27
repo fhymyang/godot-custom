@@ -547,6 +547,24 @@ bool DirectionalLight3D::is_blend_splits_enabled() const {
 	return blend_splits;
 }
 
+void DirectionalLight3D::set_shadow_ray_query_enabled(bool p_enable) {
+	shadow_ray_query = p_enable;
+	RS::get_singleton()->light_directional_set_shadow_ray_query(light, p_enable);
+}
+
+bool DirectionalLight3D::is_shadow_ray_query_enabled() const {
+	return shadow_ray_query;
+}
+
+void DirectionalLight3D::set_shadow_screen_space_enabled(bool p_enable) {
+	shadow_screen_space = p_enable;
+	RS::get_singleton()->light_directional_set_shadow_screen_space(light, p_enable);
+}
+
+bool DirectionalLight3D::is_shadow_screen_space_enabled() const {
+	return shadow_screen_space;
+}
+
 void DirectionalLight3D::set_sky_mode(SkyMode p_mode) {
 	sky_mode = p_mode;
 	RS::get_singleton()->light_directional_set_sky_mode(light, RSE::LightDirectionalSkyMode(p_mode));
@@ -585,6 +603,11 @@ void DirectionalLight3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_blend_splits", "enabled"), &DirectionalLight3D::set_blend_splits);
 	ClassDB::bind_method(D_METHOD("is_blend_splits_enabled"), &DirectionalLight3D::is_blend_splits_enabled);
 
+	ClassDB::bind_method(D_METHOD("set_shadow_ray_query_enabled", "enabled"), &DirectionalLight3D::set_shadow_ray_query_enabled);
+	ClassDB::bind_method(D_METHOD("is_shadow_ray_query_enabled"), &DirectionalLight3D::is_shadow_ray_query_enabled);
+	ClassDB::bind_method(D_METHOD("set_shadow_screen_space_enabled", "enabled"), &DirectionalLight3D::set_shadow_screen_space_enabled);
+	ClassDB::bind_method(D_METHOD("is_shadow_screen_space_enabled"), &DirectionalLight3D::is_shadow_screen_space_enabled);
+
 	ClassDB::bind_method(D_METHOD("set_sky_mode", "mode"), &DirectionalLight3D::set_sky_mode);
 	ClassDB::bind_method(D_METHOD("get_sky_mode"), &DirectionalLight3D::get_sky_mode);
 
@@ -597,6 +620,8 @@ void DirectionalLight3D::_bind_methods() {
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_fade_start", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_param", "get_param", PARAM_SHADOW_FADE_START);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_max_distance", PROPERTY_HINT_RANGE, "0,8192,0.1,or_greater,exp"), "set_param", "get_param", PARAM_SHADOW_MAX_DISTANCE);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_pancake_size", PROPERTY_HINT_RANGE, "0,1024,0.1,or_greater,exp"), "set_param", "get_param", PARAM_SHADOW_PANCAKE_SIZE);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "directional_shadow_ray_query"), "set_shadow_ray_query_enabled", "is_shadow_ray_query_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "directional_shadow_screen_space"), "set_shadow_screen_space_enabled", "is_shadow_screen_space_enabled");
 
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "sky_mode", PROPERTY_HINT_ENUM, "Light and Sky,Light Only,Sky Only"), "set_sky_mode", "get_sky_mode");
 

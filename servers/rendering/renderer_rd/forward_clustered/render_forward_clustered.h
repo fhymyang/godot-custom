@@ -124,6 +124,8 @@ public:
 		RendererRD::HybridDiffuseGI::Buffers hybrid_gi_buffers;
 		RendererRD::HybridReflections::RenderBuffers hybrid_reflection_buffers;
 		RendererRD::TemporalDirectionalShadow::History directional_shadow_history;
+		RID directional_shadow_tlas;
+		uint32_t directional_shadow_tlas_capacity = 0;
 
 		enum DepthFrameBufferType {
 			DEPTH_FB,
@@ -793,6 +795,7 @@ private:
 	void _process_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections);
 	bool _process_hybrid_reflections(RenderDataRD *p_render_data, RenderBufferDataForwardClustered &r_buffers, uint32_t p_uniform_index, bool p_reverse_cull, const RendererRD::MaterialStorage::Samplers &p_samplers);
 	bool _process_hybrid_gi(RenderDataRD *p_render_data, RenderBufferDataForwardClustered &r_buffers, const RID *p_normals);
+	RID _build_directional_shadow_tlas(const RenderDataRD &p_render_data, RenderBufferDataForwardClustered &r_buffers, RID p_light, bool &r_use_shadow_map);
 	bool _use_restir_sdfgi(const RenderDataRD *p_render_data) const;
 	bool _process_restir_gi(RenderDataRD *p_render_data, RenderBufferDataForwardClustered &r_buffers, const RID *p_normals);
 	void _process_ssil(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections, const Transform3D &p_transform);

@@ -176,6 +176,8 @@ public:
 
 private:
 	bool blend_splits;
+	bool shadow_ray_query = false;
+	bool shadow_screen_space = false;
 	ShadowMode shadow_mode;
 	SkyMode sky_mode = SKY_MODE_LIGHT_AND_SKY;
 
@@ -189,6 +191,11 @@ public:
 
 	void set_blend_splits(bool p_enable);
 	bool is_blend_splits_enabled() const;
+
+	void set_shadow_ray_query_enabled(bool p_enable);
+	bool is_shadow_ray_query_enabled() const;
+	void set_shadow_screen_space_enabled(bool p_enable);
+	bool is_shadow_screen_space_enabled() const;
 
 	void set_sky_mode(SkyMode p_mode);
 	SkyMode get_sky_mode() const;

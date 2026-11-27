@@ -77,6 +77,8 @@ private:
 		RSE::LightOmniShadowMode omni_shadow_mode = RSE::LIGHT_OMNI_SHADOW_DUAL_PARABOLOID;
 		RSE::LightDirectionalShadowMode directional_shadow_mode = RSE::LIGHT_DIRECTIONAL_SHADOW_ORTHOGONAL;
 		bool directional_blend_splits = false;
+		bool directional_shadow_ray_query = false;
+		bool directional_shadow_screen_space = false;
 		RSE::LightDirectionalSkyMode directional_sky_mode = RSE::LIGHT_DIRECTIONAL_SKY_MODE_LIGHT_AND_SKY;
 		Vector2 area_size = Vector2(1, 1);
 		bool area_normalize_energy = true;
@@ -239,6 +241,8 @@ public:
 
 private:
 	TemporalDirectionalLight temporal_directional_light;
+	TemporalDirectionalLight ray_query_directional_light;
+	TemporalDirectionalLight screen_space_directional_light;
 
 	/* REFLECTION PROBE */
 
@@ -531,6 +535,10 @@ public:
 	virtual void light_directional_set_shadow_mode(RID p_light, RSE::LightDirectionalShadowMode p_mode) override;
 	virtual void light_directional_set_blend_splits(RID p_light, bool p_enable) override;
 	virtual bool light_directional_get_blend_splits(RID p_light) const override;
+	virtual void light_directional_set_shadow_ray_query(RID p_light, bool p_enable) override;
+	bool light_directional_get_shadow_ray_query(RID p_light) const;
+	virtual void light_directional_set_shadow_screen_space(RID p_light, bool p_enable) override;
+	bool light_directional_get_shadow_screen_space(RID p_light) const;
 	virtual void light_directional_set_sky_mode(RID p_light, RSE::LightDirectionalSkyMode p_mode) override;
 	virtual RSE::LightDirectionalSkyMode light_directional_get_sky_mode(RID p_light) const override;
 
@@ -846,6 +854,8 @@ public:
 	RID get_area_light_buffer() { return area_light_buffer; }
 	RID get_directional_light_buffer() { return directional_light_buffer; }
 	const TemporalDirectionalLight &get_temporal_directional_light() const { return temporal_directional_light; }
+	const TemporalDirectionalLight &get_ray_query_directional_light() const { return ray_query_directional_light; }
+	const TemporalDirectionalLight &get_screen_space_directional_light() const { return screen_space_directional_light; }
 	uint32_t get_max_directional_lights() { return max_directional_lights; }
 	uint32_t get_directional_light_blend_splits(uint32_t p_directional_light_count) const {
 		uint32_t blend_splits = 0;
