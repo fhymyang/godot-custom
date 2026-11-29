@@ -99,7 +99,6 @@ bool TemporalDirectionalShadow::render(Mode p_mode, RenderSceneBuffersRD &p_buff
 		float history_weight;
 		uint32_t use_shadow_map;
 		uint32_t use_taa;
-		uint32_t pad[2];
 	} push = {};
 	for (int i = 0; i < 4; i++) {
 		const Rect2 &rect = light.atlas_rects[i];
