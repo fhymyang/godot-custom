@@ -1210,6 +1210,8 @@ void fragment_shader(in SceneData scene_data) {
 #endif // PREMUL_ALPHA_USED
 	//lay out everything, whatever is unused is optimized away anyway
 	vec3 vertex = vertex_interp;
+	// The depth prepass resolves one MSAA sample, which can lie away from the pixel center.
+	float shadow_sample_depth_range = 0.5 * fwidth(vertex_interp.z);
 #ifdef USE_MULTIVIEW
 	vec3 eye_offset = scene_data.eye_offset[ViewIndex].xyz;
 	vec3 view_highp = -normalize(vertex_interp - eye_offset);
@@ -2398,8 +2400,9 @@ void fragment_shader(in SceneData scene_data) {
 					{
 						if (shadow_size.x > 1 && all(lessThan(pixel, shadow_size))) {
 							temporal_shadow = texelFetch(sampler2D(temporal_directional_shadow, SAMPLER_NEAREST_CLAMP), pixel, 0);
-							// The resolved prepass may belong to another surface at MSAA edges.
-							has_temporal_shadow = temporal_shadow.z == float(i + 1u) && abs(temporal_shadow.y - depth_z) < max(0.03, depth_z * 0.001);
+							// Account for the depth variation within this pixel before rejecting a different surface.
+							float depth_tolerance = max(0.03, depth_z * 0.001) + shadow_sample_depth_range;
+							has_temporal_shadow = temporal_shadow.z == float(i + 1u) && abs(temporal_shadow.y - depth_z) < depth_tolerance;
 						}
 					}
 					if (has_temporal_shadow) {
