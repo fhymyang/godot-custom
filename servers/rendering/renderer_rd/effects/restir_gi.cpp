@@ -71,7 +71,7 @@ void RestirGI::RenderBuffers::clear() {
 }
 
 RestirGI::RestirGI() {
-	const Vector<String> modes = { "\n#define MODE_SHARC_UPDATE\n", "\n#define MODE_SHARC_RESOLVE\n", "\n#define MODE_TEMPORAL\n", "\n#define MODE_SPATIAL\n", "\n#define MODE_RESOLVE\n", "\n#define MODE_TEMPORAL\n#define MONTE_CARLO\n", "\n#define MODE_RESOLVE\n#define MONTE_CARLO\n", "\n#define MODE_TEMPORAL\n#define RESTIR_SDFGI\n" };
+	const Vector<String> modes = { "\n#define MODE_SHARC_UPDATE\n", "\n#define MODE_SHARC_RESOLVE\n", "\n#define MODE_TEMPORAL\n", "\n#define MODE_SPATIAL\n", "\n#define MODE_RESOLVE\n", "\n#define MODE_TEMPORAL\n#define MONTE_CARLO\n", "\n#define MODE_RESOLVE\n#define MONTE_CARLO\n", "\n#define MODE_TEMPORAL\n#define RESTIR_SDFGI\n", "\n#define MODE_REFLECTIONS\n" };
 	shader.initialize(modes, "\n#define SDFGI_OCT_SIZE " + itos(GI::SDFGI::LIGHTPROBE_OCT_SIZE) + "\n");
 	shader_version = shader.version_create();
 	for (int i = 0; i < PASS_COUNT; i++) {
@@ -88,7 +88,7 @@ RestirGI::~RestirGI() {
 
 bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers &r_buffers, const RenderSceneDataRD &p_scene, RID p_environment,
 		uint64_t p_frame, const RID *p_normals, const LocalVector<RD::AccelerationStructureInstance> &p_instances, const LocalVector<Surface> &p_surfaces,
-		const HashSet<RID> &p_geometry_buffers, const LocalVector<DirectionalLight> &p_lights, const LocalVector<OmniLight> &p_omni_lights, const Settings &p_settings, bool p_monte_carlo, const SDFGIProbes &p_probes) {
+		const HashSet<RID> &p_geometry_buffers, const LocalVector<DirectionalLight> &p_lights, const LocalVector<OmniLight> &p_omni_lights, const Settings &p_settings, bool p_monte_carlo, const SDFGIProbes &p_probes, bool p_gi, bool p_reflections) {
 	static_assert(sizeof(Surface) == 64);
 	static_assert(sizeof(DirectionalLight) == 48);
 	static_assert(sizeof(OmniLight) == 48);
@@ -114,7 +114,7 @@ bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers 
 	const Pass resolve = p_monte_carlo ? PASS_MONTE_CARLO_RESOLVE : PASS_RESOLVE;
 	RID shader_rids[PASS_COUNT];
 	RID pipeline_rids[PASS_COUNT];
-	for (int i = first_pass; i <= resolve; i++) {
+	for (int i = first_pass; p_gi && i <= resolve; i++) {
 		const int variant = use_sdfgi && i == PASS_TEMPORAL ? PASS_TEMPORAL_SDFGI : i;
 		shader_rids[i] = shader.version_get_shader(shader_version, variant);
 		pipeline_rids[i] = pipelines[variant].get_rid();
@@ -123,10 +123,11 @@ bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers 
 		}
 	}
 
-	if (r_buffers.size != size || r_buffers.view_count != view_count || r_buffers.monte_carlo != p_monte_carlo || r_buffers.use_sdfgi != use_sdfgi) {
+	if (r_buffers.has_gi != p_gi || r_buffers.size != size || r_buffers.view_count != view_count || r_buffers.monte_carlo != p_monte_carlo || r_buffers.use_sdfgi != use_sdfgi) {
 		r_buffers.clear();
 		p_buffers->clear_context(RB_SCOPE_RESTIR_GI);
 		r_buffers.size = size;
+		r_buffers.has_gi = p_gi;
 		r_buffers.monte_carlo = p_monte_carlo;
 		r_buffers.use_sdfgi = use_sdfgi;
 		r_buffers.view_count = view_count;
@@ -134,7 +135,7 @@ bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers 
 
 	for (uint32_t view = 0; view < view_count; view++) {
 		for (RID &buffer : r_buffers.reservoirs[view]) {
-			if (buffer.is_null()) {
+			if (p_gi && buffer.is_null()) {
 				buffer = rd->storage_buffer_create(uint32_t(reservoir_bytes));
 				if (buffer.is_null()) {
 					return false;
@@ -176,15 +177,20 @@ bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers 
 
 	const uint32_t texture_usage = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
 	const StringName half_name = p_monte_carlo ? SNAME("monte_carlo_half_lighting") : RB_RESTIR_GI_HALF_LIGHTING;
-	const RID half_texture = p_buffers->create_texture(RB_SCOPE_RESTIR_GI, half_name, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, texture_usage, RD::TEXTURE_SAMPLES_1, half_size);
-	const RID final_texture = p_buffers->create_texture(RB_SCOPE_RESTIR_GI, RB_RESTIR_GI_LIGHTING, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, texture_usage);
 	const StringName history_names[2] = { SNAME("filtered_history_0"), SNAME("filtered_history_1") };
-	for (const StringName &name : history_names) {
-		if (p_buffers->create_texture(RB_SCOPE_RESTIR_GI, name, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, texture_usage, RD::TEXTURE_SAMPLES_1, half_size).is_null()) {
+	if (p_gi) {
+		const RID half_texture = p_buffers->create_texture(RB_SCOPE_RESTIR_GI, half_name, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, texture_usage, RD::TEXTURE_SAMPLES_1, half_size);
+		const RID final_texture = p_buffers->create_texture(RB_SCOPE_RESTIR_GI, RB_RESTIR_GI_LIGHTING, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, texture_usage);
+		for (const StringName &name : history_names) {
+			if (p_buffers->create_texture(RB_SCOPE_RESTIR_GI, name, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, texture_usage, RD::TEXTURE_SAMPLES_1, half_size).is_null()) {
+				return false;
+			}
+		}
+		if (half_texture.is_null() || final_texture.is_null()) {
 			return false;
 		}
 	}
-	if (half_texture.is_null() || final_texture.is_null()) {
+	if (p_reflections && p_buffers->create_texture(RB_SCOPE_RESTIR_GI, SNAME("specular_hits"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT, texture_usage).is_null()) {
 		return false;
 	}
 
@@ -223,19 +229,41 @@ bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers 
 			uniforms.omni_lights[i] = p_omni_lights[i];
 		}
 		uniforms.view = view;
+		uniforms.reflection_distance = p_scene.z_far;
 
 		if (rd->buffer_update(r_buffers.uniforms[view], 0, sizeof(SceneUniforms), &uniforms) != OK) {
 			return false;
 		}
 
 		const RID depth = p_buffers->get_depth_texture(view);
-		const RID half_light = p_buffers->get_texture_slice(RB_SCOPE_RESTIR_GI, half_name, view, 0);
-		const RID final_light = p_buffers->get_texture_slice(RB_SCOPE_RESTIR_GI, RB_RESTIR_GI_LIGHTING, view, 0);
 		const RD::Uniform scene_uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, r_buffers.uniforms[view]);
 		const RD::Uniform depth_uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>{ sampler, depth });
 		const RD::Uniform normal_uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>{ sampler, p_normals[view] });
 		const RD::Uniform tlas_uniform(RD::UNIFORM_TYPE_ACCELERATION_STRUCTURE, 3, r_buffers.tlas);
 		const RD::Uniform surfaces_uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, r_buffers.surfaces);
+		if (p_reflections) {
+			RID output = p_buffers->get_texture_slice(RB_SCOPE_RESTIR_GI, SNAME("specular_hits"), view, 0);
+			RID variant = shader.version_get_shader(shader_version, PASS_REFLECTIONS);
+			RID pipeline = pipelines[PASS_REFLECTIONS].get_rid();
+			RID set = uniform_sets->get_cache(variant, 0, scene_uniform, depth_uniform, normal_uniform, tlas_uniform, surfaces_uniform, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 6, output));
+			if (set.is_null() || pipeline.is_null()) {
+				return false;
+			}
+			RENDER_TIMESTAMP("Opaque ray traced reflections");
+			RD::ComputeListID list = rd->compute_list_begin();
+			rd->compute_list_bind_compute_pipeline(list, pipeline);
+			rd->compute_list_bind_uniform_set(list, set, 0);
+			for (RID buffer : p_geometry_buffers) {
+				rd->compute_list_add_buffer_read(list, buffer);
+			}
+			rd->compute_list_dispatch_threads(list, size.x, size.y, 1);
+			rd->compute_list_end();
+		}
+		if (!p_gi) {
+			continue;
+		}
+		const RID half_light = p_buffers->get_texture_slice(RB_SCOPE_RESTIR_GI, half_name, view, 0);
+		const RID final_light = p_buffers->get_texture_slice(RB_SCOPE_RESTIR_GI, RB_RESTIR_GI_LIGHTING, view, 0);
 		const RD::Uniform history_uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, r_buffers.reservoirs[view][r_buffers.reservoir_index]);
 		const RD::Uniform temporal_output(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, r_buffers.reservoirs[view][current]);
 		const RD::Uniform current_geometry(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, r_buffers.reservoirs[view][current]);
@@ -322,6 +350,7 @@ bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers 
 	r_buffers.environment = p_environment;
 	r_buffers.cache_radius = p_settings.radius;
 	r_buffers.last_frame = p_frame;
+	r_buffers.reflection_frame = p_reflections ? p_frame : UINT64_MAX;
 	r_buffers.reservoir_index = current;
 	return true;
 }

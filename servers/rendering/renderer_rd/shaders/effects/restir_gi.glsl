@@ -4,7 +4,7 @@
 
 #VERSION_DEFINES
 
-#if defined(MODE_TEMPORAL) || defined(MODE_SPATIAL) || defined(MODE_SHARC_UPDATE)
+#if defined(MODE_TEMPORAL) || defined(MODE_SPATIAL) || defined(MODE_SHARC_UPDATE) || defined(MODE_REFLECTIONS)
 #extension GL_EXT_ray_query : require
 #extension GL_EXT_buffer_reference_uvec2 : require
 #endif
@@ -49,6 +49,7 @@ layout(set = 0, binding = 0, std140) uniform Scene {
 	uint light_count;
 	uint view;
 	uint omni_count;
+	float reflection_distance;
 }
 scene;
 
@@ -64,7 +65,7 @@ struct Reservoir {
 	uvec4 attributes; // Octahedral receiver and hit normals, then the sample age.
 };
 
-#if defined(MODE_TEMPORAL) || defined(MODE_SPATIAL) || defined(MODE_SHARC_UPDATE)
+#if defined(MODE_TEMPORAL) || defined(MODE_SPATIAL) || defined(MODE_SHARC_UPDATE) || defined(MODE_REFLECTIONS)
 struct Surface {
 	uvec2 vertex_address;
 	uvec2 index_address;
@@ -83,7 +84,9 @@ layout(buffer_reference, std430, buffer_reference_align = 4) restrict readonly b
 	uint values[];
 };
 
-#if defined(MONTE_CARLO)
+#if defined(MODE_REFLECTIONS)
+layout(rgba16f, set = 0, binding = 6) uniform restrict writeonly image2D specular_hits;
+#elif defined(MONTE_CARLO)
 layout(set = 0, binding = 5, std430) restrict writeonly buffer CurrentReceivers {
 	uvec4 current_receivers[];
 };
@@ -168,7 +171,7 @@ vec3 decode_normal(uint packed) {
 	return normalize(normal);
 }
 
-#if defined(MODE_TEMPORAL) || defined(MODE_SPATIAL) || defined(MODE_SHARC_UPDATE)
+#if defined(MODE_TEMPORAL) || defined(MODE_SPATIAL) || defined(MODE_SHARC_UPDATE) || defined(MODE_REFLECTIONS)
 
 uint rng;
 
@@ -227,7 +230,7 @@ bool trace_surface(vec3 origin, vec3 direction, float distance, out Hit hit) {
 	return true;
 }
 
-#if defined(MODE_TEMPORAL) || defined(MODE_SHARC_UPDATE)
+#if defined(MODE_TEMPORAL) || defined(MODE_SHARC_UPDATE) || defined(MODE_REFLECTIONS)
 bool occluded(vec3 origin, vec3 direction, float distance) {
 	rayQueryEXT query;
 	rayQueryInitializeEXT(query, acceleration_structure, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
@@ -251,6 +254,9 @@ vec3 direct_radiance(Hit hit) {
 				occluded(hit.position + hit.normal * 0.005, light.direction_shadow.xyz, light.radiance.a)) {
 			visibility -= light.direction_shadow.w;
 		}
+#ifndef MODE_REFLECTIONS
+		visibility *= unpackHalf2x16(light.layers.y).x;
+#endif
 		result += surface.diffuse.rgb * light.radiance.rgb * (visibility * cosine / PI);
 	}
 	for (uint i = 0u; i < scene.omni_count; i++) {
@@ -275,6 +281,9 @@ vec3 direct_radiance(Hit hit) {
 		if (light.shadow_opacity > 0.0 && shadow_length > 0.002 && occluded(shadow_origin, shadow_ray / shadow_length, shadow_length - 0.001)) {
 			visibility -= light.shadow_opacity;
 		}
+#ifndef MODE_REFLECTIONS
+		visibility *= unpackHalf2x16(light.padding.x).x;
+#endif
 		result += surface.diffuse.rgb * light.radiance_attenuation.rgb * (cosine * visibility * attenuation / PI);
 	}
 	return clamp(result, vec3(0.0), vec3(128.0));
@@ -368,7 +377,10 @@ void main() {
 		vec4 old = entries[slot].resolved;
 		// Bound history in frames of current sample support. A fixed sample cap
 		// makes heavily sampled cells replace their estimate every frame.
-		float history = min(old.w, 12.0 * count) * exp2(-float(age) * 0.25);
+		// Consecutive updates have no missing frames. Decay only across gaps,
+		// and cap the retained weight after decay so busy cells can converge.
+		float missed_frames = max(float(age) - 1.0, 0.0);
+		float history = min(old.w * exp2(-missed_frames * 0.125), 24.0 * count);
 		entries[slot].resolved = vec4(mix(estimate, old.rgb, history / (count + history)), count + history);
 		entries[slot].last_update = scene.frame;
 		entries[slot].accumulation = uvec4(0u);
@@ -421,7 +433,10 @@ vec3 evaluate_radiance(Hit hit) {
 	int slot = cache_slot(hit);
 	if (slot >= 0) {
 		// Resolve ages the history weight and evicts stale entries. Keep its brightness until eviction.
-		result += clamp(surfaces[hit.surface].diffuse.rgb, 0.0, 1.0) * entries[slot].resolved.rgb;
+		vec4 cached = entries[slot].resolved;
+		// Bring newly populated cells in gradually while their estimate is noisy.
+		float confidence = min(cached.w / 4.0, 1.0);
+		result += clamp(surfaces[hit.surface].diffuse.rgb, 0.0, 1.0) * cached.rgb * confidence;
 	}
 #endif
 	return result;
@@ -515,7 +530,7 @@ bool compatible(Reservoir source, vec3 position, vec3 normal) {
 }
 #endif
 
-#if defined(MODE_TEMPORAL) || defined(MODE_SHARC_UPDATE)
+#if defined(MODE_TEMPORAL) || defined(MODE_SHARC_UPDATE) || defined(MODE_REFLECTIONS)
 vec3 sample_cosine_hemisphere(vec3 normal) {
 	float phi = 2.0 * PI * random_float();
 	float r2 = random_float();
@@ -778,7 +793,13 @@ void main() {
 #ifndef MONTE_CARLO
 				// Stationary receivers can integrate sparse indirect samples for longer.
 				vec2 motion = uv * vec2(scene.size) - (vec2(pixel) + 0.5);
-				history_limit = mix(24.0, history_limit, smoothstep(0.0, 2.0, length(motion)));
+				// Subpixel projection jitter is normal even for a stationary camera.
+				float moving = smoothstep(1.0, 3.0, length(motion));
+				history_limit = mix(40.0, history_limit, moving);
+				// The neighborhood measures one stochastic frame. Pull validated
+				// history toward its bounds gradually; clip fully on large changes.
+				float clip_weight = max(moving, smoothstep(0.0, 2.0, change));
+				clipped = mix(history.rgb, clipped, clip_weight);
 #endif
 				float retained = min(history.a, history_limit) / (1.0 + change * change);
 				frames += retained;
@@ -790,5 +811,47 @@ void main() {
 		imageStore(filtered_history, pixel / 2, vec4(light, frames));
 	}
 	imageStore(lighting, pixel, vec4(light * scene.intensity, 0.0));
+}
+#endif
+
+#ifdef MODE_REFLECTIONS
+void main() {
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	if (!in_bounds(pixel, scene.size)) {
+		return;
+	}
+	float packed_roughness = texelFetch(normal_buffer, pixel, 0).a;
+	float roughness = min(packed_roughness, 1.0 - packed_roughness) * (255.0 / 127.0);
+	vec3 position, normal;
+	vec4 result = vec4(0.0);
+	if (roughness < 0.7 && load_receiver(pixel, position, normal)) {
+		vec2 ndc = (vec2(pixel) + 0.5) / vec2(scene.size) * 2.0 - 1.0;
+		vec4 near_point = scene.inverse_projection * vec4(ndc, 1.0, 1.0);
+		vec4 far_point = scene.inverse_projection * vec4(ndc, 0.5, 1.0);
+		vec3 incident = normalize(mat3(scene.camera_basis) * (far_point.xyz / far_point.w - near_point.xyz / near_point.w));
+		vec3 tangent = normalize(cross(abs(normal.z) < 0.99 ? vec3(0, 0, 1) : vec3(0, 1, 0), normal));
+		vec3 bitangent = cross(normal, tangent);
+		int samples = roughness < 0.12 ? 1 : 4;
+		float weight_sum = 0.0;
+		for (int i = 0; i < samples; i++) {
+			// Fixed stratified microfacet directions keep static highlights stable.
+			float u = samples == 1 ? 0.0 : (float(i) + 0.5) / float(samples);
+			float slope = roughness * roughness * sqrt(u / (1.0 - u));
+			float phi = float(i) * 2.399963;
+			vec3 micro_normal = normalize(normal + slope * (tangent * cos(phi) + bitangent * sin(phi)));
+			vec3 direction = reflect(incident, micro_normal);
+			float weight = max(dot(normal, direction), 0.0);
+			if (weight <= 0.0) {
+				continue;
+			}
+			weight_sum += weight;
+			Hit hit;
+			if (trace_surface(position + normal * 0.005, direction, scene.reflection_distance, hit)) {
+				result += vec4(direct_radiance(hit), 1.0) * weight;
+			}
+		}
+		result /= max(weight_sum, 0.0001);
+	}
+	imageStore(specular_hits, pixel, result);
 }
 #endif

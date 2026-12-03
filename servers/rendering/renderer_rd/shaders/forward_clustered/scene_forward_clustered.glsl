@@ -2258,6 +2258,14 @@ void fragment_shader(in SceneData scene_data) {
 				ssr.rgb /= 1.0 - dot(ssr.rgb, rec709_luminance_weights);
 			}
 
+			// Fill missing screen-space coverage with shaded triangle hits.
+#ifdef USE_MULTIVIEW
+			vec4 hits = textureLod(sampler2DArray(reflection_hits, SAMPLER_NEAREST_CLAMP), vec3(screen_uv, ViewIndex), 0.0);
+#else
+			vec4 hits = textureLod(sampler2D(reflection_hits, SAMPLER_NEAREST_CLAMP), screen_uv, 0.0);
+#endif
+			ssr += hits * (1.0 - ssr.a);
+
 			// Apply fade when approaching 0.7 roughness to smoothen the harsh cutoff in the main SSR trace pass.
 			ssr *= smoothstep(0.0, 1.0, 1.0 - clamp((roughness - 0.6) / (0.7 - 0.6), 0.0, 1.0));
 

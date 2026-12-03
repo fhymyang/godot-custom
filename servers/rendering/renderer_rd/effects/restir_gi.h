@@ -57,6 +57,8 @@ public:
 		Size2i size;
 		bool monte_carlo = false;
 		bool use_sdfgi = false;
+		bool has_gi = false;
+		uint64_t reflection_frame = UINT64_MAX;
 
 		uint64_t last_frame = 0;
 		RID environment;
@@ -118,7 +120,7 @@ public:
 	bool render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers &r_buffers, const RenderSceneDataRD &p_scene, RID p_environment,
 			uint64_t p_frame, const RID *p_normals, const LocalVector<RD::AccelerationStructureInstance> &p_instances,
 			const LocalVector<Surface> &p_surfaces, const HashSet<RID> &p_geometry_buffers, const LocalVector<DirectionalLight> &p_lights, const LocalVector<OmniLight> &p_omni_lights,
-			const Settings &p_settings, bool p_monte_carlo, const SDFGIProbes &p_probes);
+			const Settings &p_settings, bool p_monte_carlo, const SDFGIProbes &p_probes, bool p_gi, bool p_reflections);
 
 private:
 	enum Pass {
@@ -130,6 +132,7 @@ private:
 		PASS_MONTE_CARLO,
 		PASS_MONTE_CARLO_RESOLVE,
 		PASS_TEMPORAL_SDFGI,
+		PASS_REFLECTIONS,
 		PASS_COUNT
 	};
 
@@ -153,7 +156,8 @@ private:
 		uint32_t light_count;
 		uint32_t view;
 		uint32_t omni_count;
-		uint32_t padding[3] = {};
+		float reflection_distance;
+		uint32_t padding[2] = {};
 	};
 };
 

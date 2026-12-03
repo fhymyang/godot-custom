@@ -1744,7 +1744,7 @@ bool RenderForwardClustered::_use_restir_sdfgi(const RenderDataRD *p_render_data
 			!GLOBAL_GET_CACHED(bool, "rendering/environment/ssil/use_hybrid_diffuse_gi");
 }
 
-bool RenderForwardClustered::_process_restir_gi(RenderDataRD *p_render_data, RenderBufferDataForwardClustered &r_buffers, const RID *p_normals) {
+bool RenderForwardClustered::_process_raytraced_effects(RenderDataRD *p_render_data, RenderBufferDataForwardClustered &r_buffers, const RID *p_normals, bool p_gi, bool p_reflections) {
 	const bool monte_carlo = environment_get_ssil_use_monte_carlo(p_render_data->environment);
 	RENDER_TIMESTAMP(monte_carlo ? "Monte Carlo GI" : "ReSTIR GI");
 
@@ -1833,7 +1833,7 @@ bool RenderForwardClustered::_process_restir_gi(RenderDataRD *p_render_data, Ren
 			continue;
 		}
 		const float energy = light_storage->light_get_param(light, RSE::LIGHT_PARAM_ENERGY) *
-				light_storage->light_get_param(light, RSE::LIGHT_PARAM_INDIRECT_ENERGY) * exposure *
+				exposure *
 				(is_using_physical_light_units() ? light_storage->light_get_param(light, RSE::LIGHT_PARAM_INTENSITY) : float(Math::PI));
 		if (energy <= 0.0f) {
 			continue;
@@ -1851,6 +1851,7 @@ bool RenderForwardClustered::_process_restir_gi(RenderDataRD *p_render_data, Ren
 		directional.radiance[2] = radiance.b;
 		const float shadow_distance = light_storage->light_get_param(light, RSE::LIGHT_PARAM_SHADOW_MAX_DISTANCE);
 		directional.shadow_distance = MAX(settings.radius, shadow_distance > 0.0f ? shadow_distance : p_render_data->scene_data->z_far);
+		directional.layers[1] = Math::make_half_float(light_storage->light_get_param(light, RSE::LIGHT_PARAM_INDIRECT_ENERGY));
 		directional.layers[0] = light_storage->light_get_cull_mask(light);
 		lights.push_back(directional);
 	}
@@ -1866,7 +1867,7 @@ bool RenderForwardClustered::_process_restir_gi(RenderDataRD *p_render_data, Ren
 		}
 		const float range = light_storage->light_get_param(light, RSE::LIGHT_PARAM_RANGE);
 		float energy = light_storage->light_get_param(light, RSE::LIGHT_PARAM_ENERGY) *
-				light_storage->light_get_param(light, RSE::LIGHT_PARAM_INDIRECT_ENERGY) * exposure;
+				exposure;
 		energy *= is_using_physical_light_units() ? light_storage->light_get_param(light, RSE::LIGHT_PARAM_INTENSITY) / float(4.0 * Math::PI) : float(Math::PI);
 		const Vector3 position = light_storage->light_instance_get_base_transform(instance).origin - camera_origin;
 		float shadow_opacity = light_storage->light_has_shadow(light) ? light_storage->light_get_param(light, RSE::LIGHT_PARAM_SHADOW_OPACITY) : 0.0f;
@@ -1905,6 +1906,7 @@ bool RenderForwardClustered::_process_restir_gi(RenderDataRD *p_render_data, Ren
 		}
 		omni.inv_range = 1.0f / range;
 		omni.attenuation = light_storage->light_get_param(light, RSE::LIGHT_PARAM_ATTENUATION);
+		omni.padding[0] = Math::make_half_float(light_storage->light_get_param(light, RSE::LIGHT_PARAM_INDIRECT_ENERGY));
 		omni.layers = light_storage->light_get_cull_mask(light);
 		omni.shadow_opacity = shadow_opacity;
 	}
@@ -1919,7 +1921,7 @@ bool RenderForwardClustered::_process_restir_gi(RenderDataRD *p_render_data, Ren
 		probes = { sdfgi_get_ubo(), sdfgi->lightprobe_texture, sdfgi->occlusion_texture };
 	}
 	return restir_gi->render(p_render_data->render_buffers, r_buffers.restir_gi_buffers, *p_render_data->scene_data, environment,
-			RSG::rasterizer->get_frame_number(), p_normals, instances, surfaces, geometry_buffers, lights, omni_lights, settings, monte_carlo, probes);
+			RSG::rasterizer->get_frame_number(), p_normals, instances, surfaces, geometry_buffers, lights, omni_lights, settings, monte_carlo, probes, p_gi, p_reflections);
 }
 
 void RenderForwardClustered::_process_ssil(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections, const Transform3D &p_transform) {
@@ -2095,9 +2097,14 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 
 		bool use_legacy_ssil = p_use_ssil;
 		const bool use_hybrid_gi = get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED && p_use_ssil && p_render_data->raytracing_instances && GLOBAL_GET_CACHED(bool, "rendering/environment/ssil/use_hybrid_diffuse_gi");
-		if (!use_hybrid_gi && p_use_ssil && p_render_data->raytracing_instances && supports_restir_gi() &&
-				(environment_get_ssil_use_restir(p_render_data->environment) || environment_get_ssil_use_monte_carlo(p_render_data->environment)) && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
-			use_legacy_ssil = !_process_restir_gi(p_render_data, **rb_data, p_normal_roughness_slices);
+		const bool use_rt_gi = p_use_ssil && !use_hybrid_gi && (environment_get_ssil_use_restir(p_render_data->environment) || environment_get_ssil_use_monte_carlo(p_render_data->environment));
+		const bool use_rt_reflections = p_use_ssr && GLOBAL_GET_CACHED(bool, "rendering/environment/screen_space_reflection/use_ray_queries");
+		bool traced = false;
+		if ((use_rt_gi || use_rt_reflections) && p_render_data->raytracing_instances && supports_restir_gi() && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
+			traced = _process_raytraced_effects(p_render_data, **rb_data, p_normal_roughness_slices, use_rt_gi, use_rt_reflections);
+			if (use_rt_gi && traced) {
+				use_legacy_ssil = false;
+			}
 		}
 		if (use_legacy_ssil || p_use_ssr) {
 			ss_effects->allocate_last_frame_buffer(rb, use_legacy_ssil, p_use_ssr);
@@ -2122,7 +2129,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			rb_data->hybrid_gi_buffers.clear();
 			rb->clear_context(SNAME("hybrid_diffuse_gi"));
 		}
-		if (!p_use_ssil || use_legacy_ssil) {
+		if (!traced) {
 			rb->clear_context(RB_SCOPE_RESTIR_GI);
 			if (rb_data->restir_gi_buffers.size != Size2i()) {
 				rb_data->restir_gi_buffers.clear();
@@ -4348,6 +4355,12 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		}
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 37, { shadow_visibility }));
 	}
+
+	RID reflection_hits = texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_TRANSPARENT : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_TRANSPARENT);
+	if (rb_data.is_valid() && rb_data->restir_gi_buffers.reflection_frame == RSG::rasterizer->get_frame_number()) {
+		reflection_hits = rb->get_texture(RB_SCOPE_RESTIR_GI, SNAME("specular_hits"));
+	}
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 38, { reflection_hits }));
 
 	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, RENDER_PASS_UNIFORM_SET, uniforms);
 }

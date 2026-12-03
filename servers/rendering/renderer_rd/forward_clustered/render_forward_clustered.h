@@ -797,7 +797,7 @@ private:
 	bool _process_hybrid_gi(RenderDataRD *p_render_data, RenderBufferDataForwardClustered &r_buffers, const RID *p_normals);
 	RID _build_directional_shadow_tlas(const RenderDataRD &p_render_data, RenderBufferDataForwardClustered &r_buffers, RID p_light, bool &r_use_shadow_map);
 	bool _use_restir_sdfgi(const RenderDataRD *p_render_data) const;
-	bool _process_restir_gi(RenderDataRD *p_render_data, RenderBufferDataForwardClustered &r_buffers, const RID *p_normals);
+	bool _process_raytraced_effects(RenderDataRD *p_render_data, RenderBufferDataForwardClustered &r_buffers, const RID *p_normals, bool p_gi, bool p_reflections);
 	void _process_ssil(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections, const Transform3D &p_transform);
 	void _process_ssr(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_slices, const Projection *p_projections, const Vector3 *p_eye_offsets, const Transform3D &p_transform);
 	void _copy_framebuffer_to_ss_effects(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_use_ssil, bool p_use_ssr);
