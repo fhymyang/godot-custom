@@ -153,6 +153,38 @@ bool load_receiver(ivec2 pixel, out vec3 position, out vec3 normal) {
 }
 #endif
 
+#ifdef FILTER_STEP
+layout(set = 0, binding = 3) uniform sampler2D noisy_diffuse;
+layout(rgba16f, set = 0, binding = 4) uniform restrict writeonly image2D filtered_diffuse;
+
+void main() {
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	if (!in_bounds(pixel, scene.half_size)) {
+		return;
+	}
+	vec3 position, normal;
+	vec3 sum = vec3(0.0);
+	float weights = 0.0;
+	if (load_receiver(receiver_pixel(pixel), position, normal)) {
+		for (int y = -1; y <= 1; y++) {
+			for (int x = -1; x <= 1; x++) {
+				ivec2 tap = pixel + FILTER_STEP * ivec2(x, y);
+				vec3 neighbor, neighbor_normal;
+				if (!in_bounds(tap, scene.half_size) || !load_receiver(receiver_pixel(tap), neighbor, neighbor_normal)) {
+					continue;
+				}
+				float distance_to_plane = abs(dot(neighbor - position, normal));
+				float weight = exp2(-80.0 * distance_to_plane) * pow(max(dot(normal, neighbor_normal), 0.0), 24.0);
+				weight *= float((2 - abs(x)) * (2 - abs(y)));
+				sum += weight * texelFetch(noisy_diffuse, tap, 0).rgb;
+				weights += weight;
+			}
+		}
+	}
+	imageStore(filtered_diffuse, pixel, vec4(sum / max(weights, 0.0001), 0.0));
+}
+#endif
+
 vec2 octahedral_wrap(vec2 v) {
 	return (1.0 - abs(v.yx)) * mix(vec2(-1.0), vec2(1.0), greaterThanEqual(v, vec2(0.0)));
 }

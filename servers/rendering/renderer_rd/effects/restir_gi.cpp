@@ -30,6 +30,8 @@
 
 #include "restir_gi.h"
 
+#include "core/config/project_settings.h"
+
 #include "servers/rendering/renderer_rd/environment/gi.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
@@ -71,7 +73,7 @@ void RestirGI::RenderBuffers::clear() {
 }
 
 RestirGI::RestirGI() {
-	const Vector<String> modes = { "\n#define MODE_SHARC_UPDATE\n", "\n#define MODE_SHARC_RESOLVE\n", "\n#define MODE_TEMPORAL\n", "\n#define MODE_SPATIAL\n", "\n#define MODE_RESOLVE\n", "\n#define MODE_TEMPORAL\n#define MONTE_CARLO\n", "\n#define MODE_RESOLVE\n#define MONTE_CARLO\n", "\n#define MODE_TEMPORAL\n#define RESTIR_SDFGI\n", "\n#define MODE_REFLECTIONS\n" };
+	const Vector<String> modes = { "\n#define MODE_SHARC_UPDATE\n", "\n#define MODE_SHARC_RESOLVE\n", "\n#define MODE_TEMPORAL\n", "\n#define MODE_SPATIAL\n", "\n#define FILTER_STEP 1\n", "\n#define FILTER_STEP 2\n", "\n#define MODE_RESOLVE\n", "\n#define MODE_TEMPORAL\n#define MONTE_CARLO\n", "\n#define MODE_RESOLVE\n#define MONTE_CARLO\n", "\n#define MODE_TEMPORAL\n#define RESTIR_SDFGI\n", "\n#define MODE_REFLECTIONS\n" };
 	shader.initialize(modes, "\n#define SDFGI_OCT_SIZE " + itos(GI::SDFGI::LIGHTPROBE_OCT_SIZE) + "\n");
 	shader_version = shader.version_create();
 	for (int i = 0; i < PASS_COUNT; i++) {
@@ -110,11 +112,15 @@ bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers 
 	}
 
 	const bool use_sdfgi = p_probes.parameters.is_valid();
+	const bool filter_diffuse = !p_monte_carlo && GLOBAL_GET_CACHED(bool, "rendering/environment/ssil/restir_diffuse_filter");
 	const Pass first_pass = p_monte_carlo ? PASS_MONTE_CARLO : (use_sdfgi ? PASS_TEMPORAL : PASS_SHARC_UPDATE);
 	const Pass resolve = p_monte_carlo ? PASS_MONTE_CARLO_RESOLVE : PASS_RESOLVE;
 	RID shader_rids[PASS_COUNT];
 	RID pipeline_rids[PASS_COUNT];
 	for (int i = first_pass; p_gi && i <= resolve; i++) {
+		if (!filter_diffuse && (i == PASS_FILTER_NEAR || i == PASS_FILTER_FAR)) {
+			continue;
+		}
 		const int variant = use_sdfgi && i == PASS_TEMPORAL ? PASS_TEMPORAL_SDFGI : i;
 		shader_rids[i] = shader.version_get_shader(shader_version, variant);
 		pipeline_rids[i] = pipelines[variant].get_rid();
@@ -180,6 +186,9 @@ bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers 
 	const StringName history_names[2] = { SNAME("filtered_history_0"), SNAME("filtered_history_1") };
 	if (p_gi) {
 		const RID half_texture = p_buffers->create_texture(RB_SCOPE_RESTIR_GI, half_name, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, texture_usage, RD::TEXTURE_SAMPLES_1, half_size);
+		if (filter_diffuse && p_buffers->create_texture(RB_SCOPE_RESTIR_GI, SNAME("filter_scratch"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT, texture_usage, RD::TEXTURE_SAMPLES_1, half_size).is_null()) {
+			return false;
+		}
 		const RID final_texture = p_buffers->create_texture(RB_SCOPE_RESTIR_GI, RB_RESTIR_GI_LIGHTING, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, texture_usage);
 		for (const StringName &name : history_names) {
 			if (p_buffers->create_texture(RB_SCOPE_RESTIR_GI, name, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, texture_usage, RD::TEXTURE_SAMPLES_1, half_size).is_null()) {
@@ -300,6 +309,11 @@ bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers 
 			sets[PASS_SHARC_RESOLVE] = uniform_sets->get_cache(shader_rids[PASS_SHARC_RESOLVE], 0, scene_uniform, cache_uniform);
 			sets[PASS_TEMPORAL] = uniform_sets->get_cache(shader_rids[PASS_TEMPORAL], 0, scene_uniform, depth_uniform, normal_uniform, tlas_uniform, surfaces_uniform, history_uniform, temporal_output, cache_uniform);
 		}
+		if (filter_diffuse) {
+			const RID scratch = p_buffers->get_texture_slice(RB_SCOPE_RESTIR_GI, SNAME("filter_scratch"), view, 0);
+			sets[PASS_FILTER_NEAR] = uniform_sets->get_cache(shader_rids[PASS_FILTER_NEAR], 0, scene_uniform, depth_uniform, normal_uniform, half_light_uniform, RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, scratch));
+			sets[PASS_FILTER_FAR] = uniform_sets->get_cache(shader_rids[PASS_FILTER_FAR], 0, scene_uniform, depth_uniform, normal_uniform, RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, Vector<RID>{ sampler, scratch }), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, half_light));
+		}
 		if (!p_monte_carlo) {
 			sets[PASS_SPATIAL] = uniform_sets->get_cache(shader_rids[PASS_SPATIAL], 0, scene_uniform, tlas_uniform, surfaces_uniform, current_geometry, spatial_output);
 		}
@@ -309,23 +323,31 @@ bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers 
 			"SHaRC Resolve",
 			"ReSTIR GI Temporal Resampling",
 			"ReSTIR GI Spatial Resampling",
+			"ReSTIR GI Diffuse Filter 1",
+			"ReSTIR GI Diffuse Filter 2",
 			"ReSTIR GI Resolve",
 			"Monte Carlo GI Trace",
 			"Monte Carlo GI Resolve",
 			"ReSTIR GI Temporal Resampling (SDFGI)",
 		};
 		for (int i = first_pass; i <= resolve; i++) {
+			if (!filter_diffuse && (i == PASS_FILTER_NEAR || i == PASS_FILTER_FAR)) {
+				continue;
+			}
 			if (sets[i].is_null()) {
 				return false;
 			}
 		}
 		RENDER_TIMESTAMP(p_monte_carlo ? "> Monte Carlo GI Compute Passes" : "> ReSTIR GI Compute Passes");
 		for (int i = first_pass; i <= resolve; i++) {
+			if (!filter_diffuse && (i == PASS_FILTER_NEAR || i == PASS_FILTER_FAR)) {
+				continue;
+			}
 			RENDER_TIMESTAMP(pass_names[use_sdfgi && i == PASS_TEMPORAL ? PASS_TEMPORAL_SDFGI : i]);
 			const RD::ComputeListID compute_list = rd->compute_list_begin();
 			rd->compute_list_bind_compute_pipeline(compute_list, pipeline_rids[i]);
 			rd->compute_list_bind_uniform_set(compute_list, sets[i], 0);
-			if (i != resolve && i != PASS_SHARC_RESOLVE) {
+			if (i != resolve && i != PASS_SHARC_RESOLVE && i != PASS_FILTER_NEAR && i != PASS_FILTER_FAR) {
 				// Physical buffer references must also be registered with the render graph.
 				for (RID buffer : p_geometry_buffers) {
 					rd->compute_list_add_buffer_read(compute_list, buffer);
