@@ -159,7 +159,8 @@ private:
 		uint32_t view;
 		uint32_t omni_count;
 		float reflection_distance;
-		uint32_t padding[2] = {};
+		uint32_t candidate_count;
+		uint32_t padding = 0;
 	};
 };
 

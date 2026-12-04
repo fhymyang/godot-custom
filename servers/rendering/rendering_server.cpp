@@ -3739,6 +3739,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/environment/ssil/hybrid_diffuse_gi_half_resolution", false);
 	GLOBAL_DEF("rendering/environment/ssil/restir_use_sdfgi_probes", false);
 	GLOBAL_DEF("rendering/environment/ssil/restir_diffuse_filter", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/ssil/restir_candidate_count", PROPERTY_HINT_RANGE, "1,8,1"), 1);
 	GLOBAL_DEF("rendering/environment/ssil/half_size", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/ssil/adaptive_target", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.5);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/ssil/blur_passes", PROPERTY_HINT_RANGE, "0,6"), 4);

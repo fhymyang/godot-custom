@@ -230,6 +230,7 @@ bool RestirGI::render(const Ref<RenderSceneBuffersRD> &p_buffers, RenderBuffers 
 		uniforms.half_size[0] = half_size.x;
 		uniforms.half_size[1] = half_size.y;
 		uniforms.settings = p_settings;
+		uniforms.candidate_count = CLAMP(GLOBAL_GET_CACHED(int, "rendering/environment/ssil/restir_candidate_count"), 1, 8);
 		uniforms.frame = uint32_t(p_frame);
 		uniforms.history_valid = history_valid;
 		uniforms.light_count = p_lights.size();

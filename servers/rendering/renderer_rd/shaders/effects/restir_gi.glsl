@@ -50,6 +50,7 @@ layout(set = 0, binding = 0, std140) uniform Scene {
 	uint view;
 	uint omni_count;
 	float reflection_distance;
+	uint candidate_count;
 }
 scene;
 
@@ -652,15 +653,17 @@ void main() {
 	reservoir.receiver.xyz = receiver;
 	reservoir.attributes.x = encode_normal(normal);
 	float weight_sum = 0.0;
-	vec3 direction = sample_cosine_hemisphere(normal);
-	Hit hit;
-	if (trace_surface(receiver + normal * 0.005, direction, scene.radius, hit)) {
-		vec3 radiance = evaluate_radiance(hit);
-		float pdf = max(dot(normal, direction) / PI, 0.00001);
-		float target = target_density(integrand(receiver, normal, hit.position, radiance));
-		resample(reservoir, weight_sum, hit, radiance, target, target / pdf, 1.0, 0u);
-	} else {
-		reservoir.receiver.w = 1.0;
+	for (uint candidate = 0u; candidate < scene.candidate_count; candidate++) {
+		vec3 direction = sample_cosine_hemisphere(normal);
+		Hit hit;
+		if (trace_surface(receiver + normal * 0.005, direction, scene.radius, hit)) {
+			vec3 radiance = evaluate_radiance(hit);
+			float pdf = max(dot(normal, direction) / PI, 0.00001);
+			float target = target_density(integrand(receiver, normal, hit.position, radiance));
+			resample(reservoir, weight_sum, hit, radiance, target, target / pdf, 1.0, 0u);
+		} else {
+			reservoir.receiver.w += 1.0;
+		}
 	}
 
 	if (scene.history_valid != 0u) {
@@ -670,11 +673,30 @@ void main() {
 			vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
 			ivec2 previous_pixel = ivec2(floor(uv * vec2(scene.size) * 0.5));
 			if (in_bounds(previous_pixel, scene.half_size) && all(lessThan(uv, vec2(1.0)))) {
-				Reservoir previous = source_reservoirs[reservoir_index(previous_pixel)];
-				previous.receiver.xyz -= scene.camera_offset.xyz;
-				previous.hit.xyz -= scene.camera_offset.xyz;
-				if (previous.attributes.z < MAX_HISTORY_AGE && compatible(previous, receiver, normal) &&
-						length(previous.receiver.xyz - receiver) < max(0.05, length(receiver) * 0.025)) {
+				// Reservoirs live at full-resolution texels 2*p, whose centers are 2*p+0.5.
+				vec2 grid = (uv * vec2(scene.size) - 0.5) * 0.5;
+				ivec2 base = ivec2(floor(grid));
+				float nearest_distance_sq = 3.0;
+				Reservoir previous;
+				for (int y = 0; y < 2; y++) {
+					for (int x = 0; x < 2; x++) {
+						ivec2 tap = base + ivec2(x, y);
+						vec2 offset = vec2(tap) - grid;
+						float distance_sq = dot(offset, offset);
+						if (!in_bounds(tap, scene.half_size) || distance_sq >= nearest_distance_sq) {
+							continue;
+						}
+						Reservoir candidate = source_reservoirs[reservoir_index(tap)];
+						if (candidate.attributes.z < MAX_HISTORY_AGE && compatible(candidate, previous_position, normal) &&
+								length(candidate.receiver.xyz - previous_position) < max(0.05, length(receiver) * 0.025)) {
+							previous = candidate;
+							nearest_distance_sq = distance_sq;
+						}
+					}
+				}
+				if (nearest_distance_sq < 3.0) {
+					previous.receiver.xyz -= scene.camera_offset.xyz;
+					previous.hit.xyz -= scene.camera_offset.xyz;
 					reuse_sample(reservoir, weight_sum, normal, previous, 12.0, previous.attributes.z + 1u);
 				}
 			}
@@ -725,14 +747,14 @@ void main() {
 
 #ifdef MODE_RESOLVE
 // Validate each bilinear tap before mixing colors across a silhouette.
-vec4 gather_history(vec2 uv, vec3 receiver, vec3 normal) {
+vec4 gather_history(vec2 uv, vec3 receiver, vec3 normal, out float support) {
 	vec2 grid = (uv * vec2(scene.size) - 0.5) * 0.5;
 	ivec2 base = ivec2(floor(grid));
 	vec2 fraction = fract(grid);
 	float max_distance = max(0.05, length(receiver) * 0.025);
 	float max_plane_distance = max(0.02, length(receiver) * 0.005);
 	vec4 history = vec4(0.0);
-	float support = 0.0;
+	support = 0.0;
 	for (int y = 0; y < 2; y++) {
 		for (int x = 0; x < 2; x++) {
 			ivec2 pixel = base + ivec2(x, y);
@@ -811,7 +833,8 @@ void main() {
 		if (clip.w > 0.0 && clip.z > 0.0 && clip.z <= clip.w) {
 			vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
 			if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
-				vec4 history = gather_history(uv, receiver, normal);
+				float support;
+				vec4 history = gather_history(uv, receiver, normal, support);
 				vec3 deviation = sqrt(max(second_moment / total_weight - light * light, vec3(0.0)));
 				// A lone tap (or a run of missed rays) has zero measured variance.
 				// Let validated history decay over multiple frames in that case.
@@ -830,7 +853,13 @@ void main() {
 				history_limit = mix(40.0, history_limit, moving);
 				// The neighborhood measures one stochastic frame. Pull validated
 				// history toward its bounds gradually; clip fully on large changes.
-				float clip_weight = max(moving, smoothstep(0.0, 2.0, change));
+				// If almost the entire footprint still matches this surface, camera
+				// motion alone need not flush its diffuse history. Lighting changes
+				// still clip stale values, and silhouettes keep the shorter history.
+				float confidence = smoothstep(0.75, 0.98, support);
+				history_limit = mix(history_limit, mix(40.0, 28.0, moving), confidence);
+				float change_weight = smoothstep(0.0, 2.0, change);
+				float clip_weight = mix(max(moving, change_weight), change_weight, confidence);
 				clipped = mix(history.rgb, clipped, clip_weight);
 #endif
 				float retained = min(history.a, history_limit) / (1.0 + change * change);
